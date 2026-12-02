@@ -1,0 +1,83 @@
+{
+  "id": 1,
+  "result": [
+    {
+      "idx": 39,
+      "id": { "interfaceId": "BidCos-RF", "address": "HEQ0000001:1", "identifier": "LEVEL" },
+      "continuous": true,
+      "historyDisabled": false,
+      "historyHidden": false,
+      "historyTableName": "D_BIDCOS_RF_HEQ0000001_1_LEVEL",
+      "interfaceType": "HM",
+      "managementFlags": 0,
+      "attributes": {
+        "displayName": "Rollladen Terrasse",
+        "room": "Wohnzimmer",
+        "function": "Verschluss",
+        "unit": "100%",
+        "type": "FLOAT",
+        "minimum": 0.0,
+        "maximum": 1.0,
+        "comment": null,
+        "paramSet": "VALUES",
+        "tabOrder": 1
+      }
+    },
+    {
+      "idx": 12,
+      "id": { "interfaceId": "HmIP-RF", "address": "000A00000000A1:1", "identifier": "ACTUAL_TEMPERATURE" },
+      "continuous": true,
+      "historyDisabled": false,
+      "historyHidden": false,
+      "attributes": {
+        "displayName": "Temperatur Bad",
+        "room": "Bad",
+        "function": "Heizung",
+        "unit": "°C",
+        "type": "FLOAT",
+        "minimum": -3276.8,
+        "maximum": 3276.7
+      }
+    },
+    {
+      "idx": 13,
+      "id": { "interfaceId": "HmIP-RF", "address": "000A00000000A2:1", "identifier": "STATE" },
+      "continuous": false,
+      "historyDisabled": true,
+      "historyHidden": true,
+      "attributes": {
+        "displayName": "Fenster Bad",
+        "room": null,
+        "function": null,
+        "unit": "",
+        "type": "BOOL",
+        "minimum": 0.0,
+        "maximum": 1.0
+      }
+    },
+    {
+      "idx": 50,
+      "id": { "interfaceId": "HmIP-RF", "address": "000A00000000C1:0", "identifier": "LOW_BAT" },
+      "continuous": false,
+      "displayName": "Wetterstation:0.LOW_BAT",
+      "historyDisabled": false,
+      "historyHidden": false,
+      "historyString": false,
+      "noSynchronization": false,
+      "synced": true,
+      "attributes": {
+        "preprocType": null,
+        "preprocParam": null,
+        "displayName": "Wetterstation",
+        "room": "Küche, Garten",
+        "function": "Batterie betrieben, Umwelt",
+        "comment": null,
+        "custom": {},
+        "unit": "",
+        "type": "BOOL",
+        "minimum": null,
+        "maximum": null
+      }
+    }
+  ]
+}

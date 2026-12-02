@@ -22,10 +22,13 @@
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 replay_pid*
-/target/
-/bin/
 
+# Maven build and Eclipse
 target/
+/bin/
 .classpath
 .project
 .settings/
+
+# Local settings (e.g. the Historian address), never in the public repository
+.env
