@@ -16,7 +16,8 @@ MCP server that lets Claude analyse the HomeMatic data archived by the
 | Thresholds | Time above/below a limit, switching frequency | planned |
 | Status | Last value, data gaps, sensors without data | planned |
 
-Transport: STDIO (for Claude Desktop). HTTP for running in Docker will follow.
+Transports: STDIO (default, for Claude Desktop) and Streamable HTTP with a bearer token
+(for running in a container, e.g. for Claude Code in the home network).
 Protocol: the older generation of the MCP Java SDK 2.2.0 ("legacy", specification 2024-11-05 to 2025-11-25).
 
 ## Requirements
@@ -40,6 +41,10 @@ Environment variables only, so that no addresses or keys end up in the repositor
 |---|---|---|
 | `HISTORIAN_URL` | yes | Base URL of the Historian, e.g. `http://192.168.1.10:8082` (without `/query/...`) |
 | `HISTORIAN_API_KEY` | no | Only needed if `webServer.apiKeys` is set in the Historian |
+| `MCP_TRANSPORT` | no | `stdio` (default) or `http` |
+| `MCP_PORT` | no | HTTP port, default `8765` |
+| `MCP_BIND_ADDRESS` | no | Address the HTTP server listens on, default `0.0.0.0` (all interfaces) |
+| `MCP_AUTH_TOKEN` | for `http` | Bearer token clients must send; at least 32 characters |
 
 If the Historian runs behind a reverse proxy that redirects `http://` to `https://`,
 set `HISTORIAN_URL` to the `https://` address directly. The server deliberately does not
@@ -87,11 +92,80 @@ Notes:
   `mvn clean` fails while Claude Desktop is running. Either quit Claude Desktop first or copy
   the JAR to a fixed location and point the entry there.
 
+## Running over HTTP
+
+With `MCP_TRANSPORT=http` the server listens on `http://<host>:<MCP_PORT>`:
+
+| Path | Token | Purpose |
+|---|---|---|
+| `/mcp` | required | MCP endpoint (Streamable HTTP) |
+| `/health` | no | Returns `ok` while the server runs; for health checks, reveals no data |
+
+- Clients must send `Authorization: Bearer <MCP_AUTH_TOKEN>`; otherwise the server answers 401.
+- Requests carrying an `Origin` header are rejected with 403. MCP clients do not send one,
+  browsers do, so web pages in the network cannot talk to the server.
+- The token is never written to the log.
+
+Generate a token (64 hex characters from a cryptographically secure random generator),
+e.g. in PowerShell:
+
+```powershell
+$bytes = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes); -join ($bytes | ForEach-Object { '{0:x2}' -f $_ })
+```
+
+or on Linux/macOS: `openssl rand -hex 32`.
+
+Start locally for a test:
+
+```powershell
+$env:MCP_TRANSPORT = "http"; $env:MCP_AUTH_TOKEN = "<token>"; $env:HISTORIAN_URL = "http://<historian-host>:<port>"
+java -jar target\ccu-historian-mcp-<version>-all.jar
+```
+
+### Using it with Claude Code
+
+According to the [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp.md),
+an HTTP server with a bearer token is added like this:
+
+```powershell
+claude mcp add --transport http ccu-historian http://<host>:8765/mcp --header "Authorization: Bearer <token>" --scope user
+```
+
+Alternatively in a `.mcp.json`, where `${VAR}` is expanded, so the token stays out of the file:
+
+```json
+{
+  "mcpServers": {
+    "ccu-historian": {
+      "type": "http",
+      "url": "http://<host>:8765/mcp",
+      "headers": { "Authorization": "Bearer ${CCU_HISTORIAN_TOKEN}" }
+    }
+  }
+}
+```
+
+Notes:
+
+- Prefer the `user` or `local` scope. A project-scoped `.mcp.json` is meant to be committed;
+  do not commit one with your home network address to a public repository.
+- The documentation examples all use `https://`, but a plain `http://` URL works as well:
+  verified with Claude Code in the Claude desktop app (December 2026), using a `local`-scope
+  entry with `"Authorization": "Bearer ${CCU_HISTORIAN_TOKEN}"` and the token set as a user
+  environment variable. Claude Code expands such variables only for processes started after
+  they were set, so restart the app after setting it.
+- After adding or changing an entry, reconnect the server via `/mcp` (or start a new session).
+
 ## Structure
 
 ```
 de.clausfriedrich.ccuhistorianmcp
-├── CcuHistorianMcpServer      startup, STDIO transport, tool registration
+├── CcuHistorianMcpServer      startup, transport selection, tool registration
+├── ServerConfig               MCP_TRANSPORT, MCP_PORT, MCP_BIND_ADDRESS, MCP_AUTH_TOKEN
+├── http                       HTTP transport (embedded Jetty)
+│   ├── HttpTransportServer    Jetty setup, /mcp and /health
+│   ├── BearerTokenFilter      token check for /mcp
+│   └── HealthServlet          /health
 ├── historian                  access to the Historian, no MCP dependencies
 │   ├── HistorianConfig        environment variables
 │   ├── HistorianClient        JSON-RPC over the JDK HttpClient
