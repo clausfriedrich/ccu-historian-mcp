@@ -114,6 +114,22 @@ class HttpTransportServerTest {
 		assertEquals("ok", response.body());
 	}
 
+	@Test
+	void containerHealthCheckSeesRunningServer() {
+		assertTrue(HealthCheck.check(Map.of("MCP_TRANSPORT", "http", "MCP_AUTH_TOKEN", TOKEN, "MCP_BIND_ADDRESS",
+				"127.0.0.1", "MCP_PORT", String.valueOf(server.port()))));
+	}
+
+	@Test
+	void containerHealthCheckFailsWithoutServer() throws Exception {
+		int freePort;
+		try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
+			freePort = socket.getLocalPort();
+		}
+		assertFalse(HealthCheck.check(Map.of("MCP_TRANSPORT", "http", "MCP_AUTH_TOKEN", TOKEN, "MCP_BIND_ADDRESS",
+				"127.0.0.1", "MCP_PORT", String.valueOf(freePort))));
+	}
+
 	/** Raw MCP "initialize" request, optionally with token and Origin header. */
 	private HttpResponse<String> post(String token, String origin) throws Exception {
 		HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(baseUrl + HttpTransportServer.MCP_ENDPOINT))

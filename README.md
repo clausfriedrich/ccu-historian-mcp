@@ -122,6 +122,44 @@ $env:MCP_TRANSPORT = "http"; $env:MCP_AUTH_TOKEN = "<token>"; $env:HISTORIAN_URL
 java -jar target\ccu-historian-mcp-<version>-all.jar
 ```
 
+### Running in a container
+
+The `Dockerfile` builds the JAR with Maven (`maven:3.9-eclipse-temurin-25`, tests included)
+and runs it on `eclipse-temurin:25-jre` in HTTP mode, as an unprivileged user. Nothing about
+the Historian or the token is part of the image; everything is passed at runtime:
+
+```powershell
+docker build --platform linux/amd64 -t ccu-historian-mcp .
+docker run -d --name ccu-historian-mcp -p 8765:8765 -e HISTORIAN_URL=http://<historian-host>:<port> -e MCP_AUTH_TOKEN=<token> ccu-historian-mcp
+```
+
+- The image sets `MCP_TRANSPORT=http`, `MCP_PORT=8765` and `MCP_BIND_ADDRESS=0.0.0.0`.
+- The build uses a BuildKit cache mount for the Maven repository (BuildKit is the default
+  since Docker 23).
+- Health check: the runtime image contains neither curl nor wget, so `HEALTHCHECK` runs the
+  small class `HealthCheck` from the JAR, which calls `/health` inside the container.
+- If the Historian uses a certificate from your own CA, the base image can add it:
+  mount it to `/certificates/<name>.crt` and set `USE_SYSTEM_CA_CERTS=1`
+  (see the [eclipse-temurin image](https://hub.docker.com/_/eclipse-temurin)).
+
+Released images are published as `ghcr.io/clausfriedrich/ccu-historian-mcp:<version>`
+(and `:latest`), see [Releases](#releases).
+
+## Releases
+
+The workflow `.github/workflows/build.yml` runs the tests and builds the container image for
+every push to `main` and every pull request; the image is not published then.
+
+A tag `v<version>` that matches the version in `pom.xml` creates a release:
+
+1. Set the version in `pom.xml` to the release version (e.g. `0.2.0`, without `-SNAPSHOT`), commit.
+2. `git tag -a v0.2.0 -m "Release 0.2.0"` and `git push origin main v0.2.0`.
+3. The workflow pushes the image to `ghcr.io` (tags `0.2.0`, `0.2`, `latest`, `sha-<commit>`)
+   and creates a GitHub release with `ccu-historian-mcp-0.2.0-all.jar`.
+4. Set the next development version (e.g. `0.3.0-SNAPSHOT`) and commit.
+
+If the tag does not match the version in `pom.xml`, the workflow fails before anything is published.
+
 ### Using it with Claude Code
 
 According to the [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp.md),
@@ -165,7 +203,8 @@ de.clausfriedrich.ccuhistorianmcp
 ├── http                       HTTP transport (embedded Jetty)
 │   ├── HttpTransportServer    Jetty setup, /mcp and /health
 │   ├── BearerTokenFilter      token check for /mcp
-│   └── HealthServlet          /health
+│   ├── HealthServlet          /health
+│   └── HealthCheck            container health check, calls /health
 ├── historian                  access to the Historian, no MCP dependencies
 │   ├── HistorianConfig        environment variables
 │   ├── HistorianClient        JSON-RPC over the JDK HttpClient
