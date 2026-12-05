@@ -3,18 +3,58 @@
 MCP server that lets Claude analyse the HomeMatic data archived by the
 [CCU-Historian](https://github.com/mdzio/ccu-historian).
 
-**Read-only.** The server uses only reading methods of the Historian's JSON-RPC interface.
-`setValue` and `executeScript` are deliberately not offered: this server never switches anything.
+**Read-only.** The server uses only reading methods of the Historian's JSON-RPC interface
+(`getDataPoint`, `getValue`, `getTimeSeriesRaw`, `getTimeSeries`). Writing methods, `executeScript`
+and `calculateTimeSeries` (code executed on the Historian) are deliberately not used:
+this server never switches or writes anything.
 
-## Status
+## Tools
 
-| Tool | Purpose | Status |
-|---|---|---|
-| `search_datapoints` | Find data points by name, room, function, device | done |
-| Time series | Values of a data point over a period, condensed | planned |
-| Statistics | Minimum/maximum/mean/sum per day/week/month | planned |
-| Thresholds | Time above/below a limit, switching frequency | planned |
-| Status | Last value, data gaps, sensors without data | planned |
+| Tool | Purpose |
+|---|---|
+| `search_datapoints` | Find data points by name, room, function, device; optionally with the latest value |
+| `list_rooms_and_functions` | All rooms and functions with the number of data points |
+| `get_latest_values` | Latest value with timestamp and age, up to 20 data points |
+| `get_statistics` | Min/max with time, time-weighted mean, first/last value, count; whole range or per interval |
+| `get_timeseries` | Raw values (timestamp, value, state) of one data point, limited |
+| `get_state_durations` | Duration and number of changes per state for BOOL/ENUM/ALARM (runtimes) |
+| `get_counter_delta` | Consumption from meter readings per interval, with overflow and reset detection |
+| `get_datapoint_details` | All metadata, latest value, number of values in a range |
+
+The evaluations are computed by the server from the raw values, so that Claude does not have
+to load large amounts of data. Rules common to all tools:
+
+- **Times:** ISO 8601 with offset (`2026-12-04T22:00:00+01:00`), a date (`2026-12-04`),
+  `now`, `today`, `yesterday`, relative to now (`-30m`, `-12h`, `-7d`, `-2w`) or relative to a
+  day in local clock time (`yesterday+18h`, `today+8h`). The end defaults to now and is capped
+  at now. Every response states the resolved range with offset.
+- **Intervals:** `15m`, `1h`, `1d`, `1w`, `1mo`. Days start at local midnight in
+  Europe/Berlin and have 23 or 25 hours on clock changes; weeks start on Monday.
+  The first and last interval are cut to the range.
+- **Limits:** at most 20 IDs per call, 1000 intervals per call, 5000 values from
+  `get_timeseries` (default 500), 2,000,000 raw values read per call. Raw values are requested
+  from the Historian in pieces of 7 days.
+- **Errors** are returned as tool results with `isError`, so that Claude sees the message:
+  unknown ID, range without values (with the last value), tool does not fit the data type.
+  With several IDs, a failing ID gets an `error` field and the others are still evaluated.
+
+### How the figures are computed
+
+- **Mean:** time-weighted. `continuous=true` (e.g. temperature): straight lines between
+  neighbouring values, from the first to the last value in the interval. `continuous=false`
+  (e.g. switch, level steps): each value holds until the next, the last until the end of the
+  interval. Only values inside the interval are used, nothing is interpolated; an interval
+  without values has `count` 0.
+- **State durations:** the state at the begin is the last value before it (Historian
+  `getTimeSeries`, which holds the previous value). Without one, the time until the first
+  value is reported as `unknownSeconds`. Time after now is not counted.
+- **Counter delta:** the increase between two readings counts for the interval of the later
+  one; the reference is the last reading up to 31 days before the begin. A drop to less than
+  half is an overflow (previous value at least 90 % of the attribute `maximum`) or otherwise a
+  reset to 0; smaller drops are ignored as glitches.
+- **`historyDisabled`** only switches off recording: the Historian drops new values, older
+  values stay readable. The Historian also sets it itself when a data point disappears from
+  the CCU. Tools report it as a hint, not as an error.
 
 Transports: STDIO (default, for Claude Desktop) and Streamable HTTP with a bearer token
 (for running in a container, e.g. for Claude Code in the home network).
@@ -207,11 +247,17 @@ de.clausfriedrich.ccuhistorianmcp
 │   └── HealthCheck            container health check, calls /health
 ├── historian                  access to the Historian, no MCP dependencies
 │   ├── HistorianConfig        environment variables
+│   ├── HistorianReader        read operations used by the tools
 │   ├── HistorianClient        JSON-RPC over the JDK HttpClient
-│   ├── DataPoint              data model of getDataPoint
+│   ├── DataPoint, Sample      data model
 │   └── DataPointSearch        search filter logic
-└── tools                      thin MCP layer
-    └── SearchDataPointsTool
+├── analysis                   pure computation, no network, no MCP
+│   ├── TimeSpec, TimeRange    time specifications, Europe/Berlin
+│   ├── IntervalSpec           intervals in local time
+│   ├── Statistics             min/max/mean/first/last/count
+│   ├── StateDurations         durations and changes per state
+│   └── CounterDelta           consumption with overflow/reset
+└── tools                      thin MCP layer, one class per tool, ToolSupport for shared parts
 ```
 
 ## CCU-Historian interface
@@ -234,6 +280,21 @@ Source: [manual, section on the JSON-RPC interface](https://github.com/mdzio/ccu
 - Umlauts arrive as JSON escapes (`\u00fc`), independent of the character encoding.
 - Besides `attributes.displayName` (e.g. `Arbeitszimmer`) there is a top-level `displayName`
   (e.g. `Arbeitszimmer.STATE`); the server uses the one from `attributes`.
+- `getValue` with a list of IDs (`"params":[["30","31"]]`) returns one
+  `{"timestamp","value","state"}` per ID. A data point without any value makes the whole call
+  fail; the server then asks for each ID on its own.
+- `getTimeSeriesRaw` returns `{"timestamps":[..],"values":[..],"states":[..]}` for
+  `begin <= t < end` without interpolation. Text data points return strings.
+- `getTimeSeries` for the range `[t, t+1 ms]` returns the last value at or before `t` with
+  timestamp `t` for discrete data points (used for the state at the begin of a range).
+- The state is normally 2 ("quality not supported"); 8 is added to the first value of each
+  data point after the Historian was started.
+- The Historian stores no texts for ENUM values, and the JSON-RPC interface offers neither the
+  total number of values nor the time of the first value.
+- `calculateTimeSeries` exists, but is not used: its `minimum`/`maximum` return the interval
+  begin instead of the time of the extreme value, `maximum()` starts at `Double.MIN_VALUE`
+  (wrong for all-negative values), intervals use the time zone of the Historian host, and the
+  expression is executed as Groovy code on the Historian.
 
 ## License
 

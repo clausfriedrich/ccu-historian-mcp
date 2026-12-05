@@ -13,6 +13,7 @@ import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint;
 import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint.Attributes;
 import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint.DataPointId;
 import de.clausfriedrich.ccuhistorianmcp.historian.HistorianException;
+import de.clausfriedrich.ccuhistorianmcp.historian.InMemoryHistorian;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.server.McpServerFeatures.SyncToolSpecification;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
@@ -37,7 +38,7 @@ class SearchDataPointsToolTest {
 
 	@Test
 	void toolIsMarkedReadOnly() {
-		SyncToolSpecification spec = new SearchDataPointsTool(() -> DATA, McpJsonDefaults.getMapper()).specification();
+		SyncToolSpecification spec = new SearchDataPointsTool(new InMemoryHistorian(DATA), McpJsonDefaults.getMapper(), TestData.CLOCK).specification();
 
 		assertEquals(SearchDataPointsTool.NAME, spec.tool().name());
 		assertTrue(spec.tool().annotations().readOnlyHint());
@@ -48,7 +49,7 @@ class SearchDataPointsToolTest {
 
 	@Test
 	void returnsCompactJson() {
-		SearchDataPointsTool tool = new SearchDataPointsTool(() -> DATA, McpJsonDefaults.getMapper());
+		SearchDataPointsTool tool = new SearchDataPointsTool(new InMemoryHistorian(DATA), McpJsonDefaults.getMapper(), TestData.CLOCK);
 
 		CallToolResult result = tool.call(request(Map.of("text", "bad", "limit", 1)));
 
@@ -65,7 +66,7 @@ class SearchDataPointsToolTest {
 
 	@Test
 	void omitsEmptyFields() {
-		SearchDataPointsTool tool = new SearchDataPointsTool(() -> DATA, McpJsonDefaults.getMapper());
+		SearchDataPointsTool tool = new SearchDataPointsTool(new InMemoryHistorian(DATA), McpJsonDefaults.getMapper(), TestData.CLOCK);
 
 		String json = text(tool.call(request(Map.of("text", "fenster"))));
 
@@ -75,10 +76,25 @@ class SearchDataPointsToolTest {
 	}
 
 	@Test
+	void latestValueOnlyOnRequest() {
+		InMemoryHistorian historian = new InMemoryHistorian(DATA).add(12, TestData.at("2026-12-05T11:55:00+01:00"),
+				21.5);
+		SearchDataPointsTool tool = new SearchDataPointsTool(historian, McpJsonDefaults.getMapper(), TestData.CLOCK);
+
+		String without = text(tool.call(request(Map.of("text", "bad"))));
+		String with = text(tool.call(request(Map.of("text", "bad", "includeLatestValue", true))));
+
+		assertFalse(without.contains("\"value\""), without);
+		assertTrue(with.contains("\"value\":21.5,\"timestamp\":\"2026-12-05T11:55:00+01:00\",\"ageSeconds\":300"),
+				with);
+		assertTrue(with.contains("\"value\":null"), with); // data point 13 has no values
+	}
+
+	@Test
 	void historianErrorBecomesToolError() {
-		SearchDataPointsTool tool = new SearchDataPointsTool(() -> {
-			throw new HistorianException("The Historian is not reachable.");
-		}, McpJsonDefaults.getMapper());
+		SearchDataPointsTool tool = new SearchDataPointsTool(
+				new InMemoryHistorian(DATA).failWith(new HistorianException("The Historian is not reachable.")),
+				McpJsonDefaults.getMapper(), TestData.CLOCK);
 
 		CallToolResult result = tool.call(request(Map.of()));
 

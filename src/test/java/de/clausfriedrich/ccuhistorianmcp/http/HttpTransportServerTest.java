@@ -20,6 +20,7 @@ import de.clausfriedrich.ccuhistorianmcp.CcuHistorianMcpServer;
 import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint;
 import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint.Attributes;
 import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint.DataPointId;
+import de.clausfriedrich.ccuhistorianmcp.historian.InMemoryHistorian;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
@@ -52,7 +53,7 @@ class HttpTransportServerTest {
 	static void start() throws Exception {
 		McpJsonMapper jsonMapper = McpJsonDefaults.getMapper();
 		server = HttpTransportServer.start("127.0.0.1", 0, TOKEN, jsonMapper,
-				spec -> CcuHistorianMcpServer.configure(spec, () -> DATA, jsonMapper).build());
+				spec -> CcuHistorianMcpServer.configure(spec, new InMemoryHistorian(DATA), jsonMapper).build());
 		baseUrl = "http://127.0.0.1:" + server.port();
 	}
 
@@ -76,7 +77,11 @@ class HttpTransportServerTest {
 			assertEquals("ccu-historian-mcp", client.initialize().serverInfo().name());
 
 			ListToolsResult tools = client.listTools();
-			assertEquals(List.of("search_datapoints"), tools.tools().stream().map(t -> t.name()).toList());
+			assertEquals(List.of("search_datapoints", "list_rooms_and_functions", "get_latest_values", "get_statistics",
+					"get_timeseries", "get_state_durations", "get_counter_delta", "get_datapoint_details"),
+					tools.tools().stream().map(t -> t.name()).toList());
+			assertTrue(tools.tools().stream().allMatch(t -> t.annotations().readOnlyHint()), "all tools read-only");
+			assertTrue(tools.tools().stream().noneMatch(t -> t.annotations().destructiveHint()));
 
 			CallToolResult result = client
 				.callTool(CallToolRequest.builder().name("search_datapoints").arguments(Map.of("text", "bad")).build());

@@ -1,15 +1,22 @@
 package de.clausfriedrich.ccuhistorianmcp;
 
-import java.util.List;
-import java.util.function.Supplier;
+import java.time.Clock;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint;
+import de.clausfriedrich.ccuhistorianmcp.analysis.TimeSpec;
 import de.clausfriedrich.ccuhistorianmcp.historian.HistorianClient;
 import de.clausfriedrich.ccuhistorianmcp.historian.HistorianConfig;
+import de.clausfriedrich.ccuhistorianmcp.historian.HistorianReader;
 import de.clausfriedrich.ccuhistorianmcp.http.HttpTransportServer;
+import de.clausfriedrich.ccuhistorianmcp.tools.GetCounterDeltaTool;
+import de.clausfriedrich.ccuhistorianmcp.tools.GetDataPointDetailsTool;
+import de.clausfriedrich.ccuhistorianmcp.tools.GetLatestValuesTool;
+import de.clausfriedrich.ccuhistorianmcp.tools.GetStateDurationsTool;
+import de.clausfriedrich.ccuhistorianmcp.tools.GetStatisticsTool;
+import de.clausfriedrich.ccuhistorianmcp.tools.GetTimeSeriesTool;
+import de.clausfriedrich.ccuhistorianmcp.tools.ListRoomsAndFunctionsTool;
 import de.clausfriedrich.ccuhistorianmcp.tools.SearchDataPointsTool;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.json.McpJsonMapper;
@@ -37,8 +44,19 @@ public final class CcuHistorianMcpServer {
 
 	private static final String INSTRUCTIONS = """
 			Read-only access to the HomeMatic archive data in the CCU-Historian. \
-			This server never switches anything. \
-			Use 'search_datapoints' to find the Historian ID of a data point.""";
+			This server never switches or writes anything. \
+			Workflow: first find the Historian ID with 'search_datapoints' (rooms and functions are listed by \
+			'list_rooms_and_functions'), then evaluate with the ID. \
+			Current values: 'get_latest_values' (or 'search_datapoints' with includeLatestValue). \
+			Min/max with time, mean, per interval: 'get_statistics'. \
+			Runtimes and switching counts of BOOL/ENUM/ALARM: 'get_state_durations'. \
+			Consumption from meter readings: 'get_counter_delta'. \
+			Raw values in detail: 'get_timeseries'. Metadata and whether a sensor still reports: \
+			'get_datapoint_details'. \
+			The evaluations compute on the server; prefer them to loading raw values. \
+			Times: ISO 8601 with offset, 'now', 'today', 'yesterday', '-12h', '-7d', 'yesterday+18h'. \
+			All results use local time Europe/Berlin and state the resolved range. \
+			Check timestamps: a sensor whose latest value is old has stopped reporting.""";
 
 	private CcuHistorianMcpServer() {
 	}
@@ -57,13 +75,12 @@ public final class CcuHistorianMcpServer {
 		}
 
 		McpJsonMapper jsonMapper = McpJsonDefaults.getMapper();
-		HistorianClient historian = new HistorianClient(historianConfig);
-		Supplier<List<DataPoint>> dataPoints = historian::getAllDataPoints;
+		HistorianReader historian = new HistorianClient(historianConfig);
 
 		switch (serverConfig.transport()) {
 			case STDIO -> {
 				McpSyncServer server = configure(McpServer.sync(new StdioServerTransportProvider(jsonMapper)),
-						dataPoints, jsonMapper)
+						historian, jsonMapper)
 					.build();
 				Runtime.getRuntime().addShutdownHook(new Thread(server::closeGracefully, "mcp-shutdown"));
 				// No need to wait here: the STDIO transport keeps the process alive with its own
@@ -74,7 +91,7 @@ public final class CcuHistorianMcpServer {
 				try {
 					server = HttpTransportServer.start(serverConfig.bindAddress(), serverConfig.port(),
 							serverConfig.authToken(), jsonMapper,
-							spec -> configure(spec, dataPoints, jsonMapper).build());
+							spec -> configure(spec, historian, jsonMapper).build());
 				}
 				catch (Exception e) {
 					log.error("Could not start the HTTP server: {}", e.getMessage());
@@ -99,14 +116,28 @@ public final class CcuHistorianMcpServer {
 	 * Sets server info, instructions, capabilities and tools. Shared by both transports
 	 * (and by the tests), so that STDIO and HTTP offer exactly the same.
 	 */
-	public static <S extends McpServer.SyncSpecification<S>> S configure(S spec, Supplier<List<DataPoint>> dataPoints,
+	public static <S extends McpServer.SyncSpecification<S>> S configure(S spec, HistorianReader historian,
 			McpJsonMapper jsonMapper) {
+		// whole milliseconds, like the Historian's timestamps
+		return configure(spec, historian, jsonMapper, Clock.tickMillis(TimeSpec.ZONE));
+	}
+
+	/** As above, with a fixed clock for tests. */
+	public static <S extends McpServer.SyncSpecification<S>> S configure(S spec, HistorianReader historian,
+			McpJsonMapper jsonMapper, Clock clock) {
 		// The SDK's builder methods return the general type SyncSpecification<S>, not S.
 		// They modify the builder itself, so we call them one by one and return the original object.
 		spec.serverInfo(SERVER_NAME, version());
 		spec.instructions(INSTRUCTIONS);
 		spec.capabilities(ServerCapabilities.builder().tools(false).build());
-		spec.tools(new SearchDataPointsTool(dataPoints, jsonMapper).specification());
+		spec.tools(new SearchDataPointsTool(historian, jsonMapper, clock).specification(),
+				new ListRoomsAndFunctionsTool(historian, jsonMapper).specification(),
+				new GetLatestValuesTool(historian, jsonMapper, clock).specification(),
+				new GetStatisticsTool(historian, jsonMapper, clock).specification(),
+				new GetTimeSeriesTool(historian, jsonMapper, clock).specification(),
+				new GetStateDurationsTool(historian, jsonMapper, clock).specification(),
+				new GetCounterDeltaTool(historian, jsonMapper, clock).specification(),
+				new GetDataPointDetailsTool(historian, jsonMapper, clock).specification());
 		return spec;
 	}
 

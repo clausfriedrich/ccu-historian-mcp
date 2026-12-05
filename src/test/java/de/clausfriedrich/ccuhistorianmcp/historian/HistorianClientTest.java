@@ -8,7 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -125,6 +128,66 @@ class HistorianClientTest {
 		HistorianException e = assertThrows(HistorianException.class, () -> client(null).getAllDataPoints());
 
 		assertTrue(e.getMessage().contains("not valid JSON-RPC"), e.getMessage());
+	}
+
+	@Test
+	void readsLatestValuesForSeveralIds() {
+		// format of getValue with a list, as returned by version 4.1.2
+		fake.respond(200, """
+				{"id":1,"result":[{"timestamp":1796441621812,"value":21.5,"state":2},
+				{"timestamp":1796441000000,"value":0.0,"state":10}]}""");
+
+		Map<Long, Sample> values = client(null).getLatestValues(List.of(30L, 31L));
+
+		assertTrue(fake.lastBody.contains("\"method\":\"getValue\""), fake.lastBody);
+		assertTrue(fake.lastBody.contains("\"params\":[[\"30\",\"31\"]]"), fake.lastBody);
+		assertEquals(new Sample(1796441621812L, 21.5, 2), values.get(30L));
+		assertEquals(10, values.get(31L).state());
+	}
+
+	@Test
+	void readsRawTimeSeries() {
+		// compact time series as returned by getTimeSeriesRaw; the "dataPoint" field is ignored
+		fake.respond(200, """
+				{"id":1,"result":{"timestamps":[1000,2000,3000],"values":[1.5,"text",null],"states":[2,2,0],
+				"dataPoint":{"idx":30}}}""");
+
+		List<Sample> samples = client(null).getRawSamples(30, Instant.ofEpochMilli(500), Instant.ofEpochMilli(4000));
+
+		assertTrue(fake.lastBody.contains("\"method\":\"getTimeSeriesRaw\""), fake.lastBody);
+		assertTrue(fake.lastBody.contains("\"params\":[\"30\",500,4000]"), fake.lastBody);
+		assertEquals(List.of(new Sample(1000, 1.5, 2), new Sample(2000, "text", 2), new Sample(3000, null, 0)),
+				samples);
+	}
+
+	@Test
+	void heldValueComesFromGetTimeSeries() {
+		// getTimeSeries moves the last earlier value to the begin and adds a hold entry at the end
+		fake.respond(200, """
+				{"id":1,"result":{"timestamps":[5000,5001],"values":[1.0,1.0],"states":[2,2]}}""");
+
+		Optional<Sample> held = client(null).getHeldValueAt(31, Instant.ofEpochMilli(5000));
+
+		assertTrue(fake.lastBody.contains("\"method\":\"getTimeSeries\""), fake.lastBody);
+		assertTrue(fake.lastBody.contains("\"params\":[\"31\",5000,5001]"), fake.lastBody);
+		assertEquals(1.0, held.orElseThrow().number());
+
+		fake.respond(200, "{\"id\":1,\"result\":{\"timestamps\":[],\"values\":[],\"states\":[]}}");
+		assertTrue(client(null).getHeldValueAt(31, Instant.ofEpochMilli(5000)).isEmpty());
+	}
+
+	@Test
+	void readsAdditionalDataPointFields() {
+		fake.respond(200, FakeHistorian.resource("getDataPoint-all.json"));
+
+		DataPoint shutter = client(null).getAllDataPoints().get(0);
+
+		assertNull(shutter.historyString()); // not in the test file
+		assertEquals(0, shutter.managementFlags());
+		assertEquals("VALUES", shutter.attributes().paramSet());
+		assertEquals(1, shutter.attributes().tabOrder());
+		assertEquals("FLOAT", shutter.type());
+		assertTrue(shutter.isNumeric());
 	}
 
 	@Test

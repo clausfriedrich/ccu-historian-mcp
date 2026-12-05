@@ -1,10 +1,11 @@
 package de.clausfriedrich.ccuhistorianmcp.tools;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Supplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,6 +13,8 @@ import org.slf4j.LoggerFactory;
 import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint;
 import de.clausfriedrich.ccuhistorianmcp.historian.DataPointSearch;
 import de.clausfriedrich.ccuhistorianmcp.historian.HistorianException;
+import de.clausfriedrich.ccuhistorianmcp.historian.HistorianReader;
+import de.clausfriedrich.ccuhistorianmcp.historian.Sample;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.server.McpServerFeatures.SyncToolSpecification;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
@@ -57,6 +60,10 @@ public class SearchDataPointsTool {
 			      "minimum": 1,
 			      "maximum": 500,
 			      "description": "Maximum number of matches (default 50)."
+			    },
+			    "includeLatestValue": {
+			      "type": "boolean",
+			      "description": "If true, each match also gets its latest archived value with timestamp (fields 'value', 'label', 'timestamp', 'ageSeconds', 'state'). Default false."
 			    }
 			  },
 			  "additionalProperties": false
@@ -70,21 +77,27 @@ public class SearchDataPointsTool {
 			Many data points have no room; then searching by name ('text') works better. \
 			Room, function and display names are usually German, as configured on the CCU. \
 			Without criteria, the first data points are returned; 'totalMatches' gives the total count. \
+			With 'includeLatestValue' each match also carries its latest value, which answers simple \
+			'what is the current value' questions in one call. \
 			Read-only.""";
 
-	private final Supplier<List<DataPoint>> dataPoints;
+	private final HistorianReader historian;
 
 	private final McpJsonMapper mcpJsonMapper;
+
+	private final Clock clock;
 
 	private final JsonMapper json = JsonMapper.builder().build();
 
 	/**
-	 * @param dataPoints    supplies the current data point list (in the application: {@code historianClient::getAllDataPoints})
+	 * @param historian     read access to the Historian
 	 * @param mcpJsonMapper JSON mapper of the SDK, needed to parse the schema
+	 * @param clock         for the age of the latest values
 	 */
-	public SearchDataPointsTool(Supplier<List<DataPoint>> dataPoints, McpJsonMapper mcpJsonMapper) {
-		this.dataPoints = dataPoints;
+	public SearchDataPointsTool(HistorianReader historian, McpJsonMapper mcpJsonMapper, Clock clock) {
+		this.historian = historian;
 		this.mcpJsonMapper = mcpJsonMapper;
+		this.clock = clock;
 	}
 
 	/** Tool description and call logic in the form the SDK expects. */
@@ -107,8 +120,14 @@ public class SearchDataPointsTool {
 		DataPointSearch.Criteria criteria = new DataPointSearch.Criteria(string(args, "text"), string(args, "room"),
 				string(args, "function"), string(args, "device"), integer(args, "limit"));
 		try {
-			DataPointSearch.Result result = DataPointSearch.search(dataPoints.get(), criteria);
-			return CallToolResult.builder().addTextContent(json.writeValueAsString(toResponse(result))).build();
+			DataPointSearch.Result result = DataPointSearch.search(historian.getAllDataPoints(), criteria);
+			Map<Long, Sample> latest = null;
+			if (args.get("includeLatestValue") instanceof Boolean b && b) {
+				latest = historian.getLatestValues(result.dataPoints().stream().map(DataPoint::idx).toList());
+			}
+			return CallToolResult.builder()
+				.addTextContent(json.writeValueAsString(toResponse(result, latest, clock.instant())))
+				.build();
 		}
 		catch (HistorianException e) {
 			// Return the failure as a tool result (not as a protocol error), so that Claude sees the message.
@@ -117,10 +136,22 @@ public class SearchDataPointsTool {
 		}
 	}
 
-	private static Map<String, Object> toResponse(DataPointSearch.Result result) {
+	/** @param latest latest values by ID, or {@code null} if not requested */
+	private static Map<String, Object> toResponse(DataPointSearch.Result result, Map<Long, Sample> latest,
+			Instant now) {
 		List<Map<String, Object>> items = new ArrayList<>();
 		for (DataPoint dp : result.dataPoints()) {
-			items.add(toItem(dp));
+			Map<String, Object> item = toItem(dp);
+			if (latest != null) {
+				Sample sample = latest.get(dp.idx());
+				if (sample != null) {
+					GetLatestValuesTool.putValue(item, dp, sample, now);
+				}
+				else {
+					item.put("value", null);
+				}
+			}
+			items.add(item);
 		}
 		Map<String, Object> response = new LinkedHashMap<>();
 		response.put("totalMatches", result.totalMatches());

@@ -6,9 +6,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.slf4j.Logger;
@@ -29,10 +33,12 @@ import tools.jackson.databind.json.JsonMapper;
  * Response according to the Historian documentation: {@code {"id":..,"result":..}} or
  * {@code {"id":..,"error":{"code":..,"message":..}}}.
  * <p>
- * Deliberately read-only. {@code setValue} and {@code executeScript} are not
- * offered here: this server never switches anything.
+ * Deliberately read-only: only {@code getDataPoint}, {@code getValue},
+ * {@code getTimeSeriesRaw} and {@code getTimeSeries} are used. Writing methods
+ * and {@code executeScript}/{@code calculateTimeSeries} (code executed on the
+ * Historian) are not offered here: this server never switches or writes anything.
  */
-public class HistorianClient {
+public class HistorianClient implements HistorianReader {
 
 	private static final Logger log = LoggerFactory.getLogger(HistorianClient.class);
 
@@ -62,6 +68,7 @@ public class HistorianClient {
 	 * Verified with version 4.1.2: if {@code params} is omitted entirely, the
 	 * Historian responds with {@code -32600 Request object invalid}.
 	 */
+	@Override
 	public List<DataPoint> getAllDataPoints() {
 		JsonNode result = call("getDataPoint", List.of());
 		try {
@@ -72,6 +79,104 @@ public class HistorianClient {
 			throw new HistorianException("The Historian's data point list has an unexpected format: "
 					+ e.getMessage(), e);
 		}
+	}
+
+	/**
+	 * {@code getValue} with a list of IDs returns one entry per ID in the same order.
+	 * For a data point without any value the Historian fails the whole call; then
+	 * each ID is asked for on its own and IDs that fail are left out.
+	 */
+	@Override
+	public Map<Long, Sample> getLatestValues(Collection<Long> ids) {
+		List<Long> idList = List.copyOf(ids);
+		Map<Long, Sample> result = new LinkedHashMap<>();
+		if (idList.isEmpty()) {
+			return result;
+		}
+		List<String> params = idList.stream().map(String::valueOf).toList();
+		try {
+			JsonNode values = call("getValue", List.of(params));
+			for (int i = 0; i < idList.size() && i < values.size(); i++) {
+				Sample sample = toSample(values.get(i));
+				if (sample != null) {
+					result.put(idList.get(i), sample);
+				}
+			}
+			return result;
+		}
+		catch (HistorianException e) {
+			if (idList.size() == 1) {
+				throw e;
+			}
+			log.debug("getValue for {} IDs failed ({}), asking for each ID", idList.size(), e.getMessage());
+		}
+		for (Long id : idList) {
+			try {
+				Sample sample = toSample(call("getValue", List.of(String.valueOf(id))));
+				if (sample != null) {
+					result.put(id, sample);
+				}
+			}
+			catch (HistorianException e) {
+				log.debug("getValue for {} failed: {}", id, e.getMessage());
+			}
+		}
+		return result;
+	}
+
+	@Override
+	public List<Sample> getRawSamples(long id, Instant begin, Instant end) {
+		return toSamples(call("getTimeSeriesRaw", List.of(String.valueOf(id), begin.toEpochMilli(), end.toEpochMilli())));
+	}
+
+	/**
+	 * {@code getTimeSeries} for the range [at, at + 1 ms]. For discrete data points the
+	 * Historian moves the last value before {@code at} to {@code at} (verified with 4.1.2).
+	 */
+	@Override
+	public Optional<Sample> getHeldValueAt(long id, Instant at) {
+		long ms = at.toEpochMilli();
+		List<Sample> samples = toSamples(call("getTimeSeries", List.of(String.valueOf(id), ms, ms + 1)));
+		if (!samples.isEmpty() && samples.get(0).timestamp() == ms) {
+			return Optional.of(samples.get(0));
+		}
+		return Optional.empty();
+	}
+
+	/** {@code {"timestamp":..,"value":..,"state":..}} or {@code null}. */
+	private Sample toSample(JsonNode node) {
+		if (node == null || node.isNull() || !node.has("timestamp")) {
+			return null;
+		}
+		return new Sample(node.get("timestamp").asLong(), toValue(node.get("value")), node.path("state").asInt(0));
+	}
+
+	/** Compact time series: {@code {"timestamps":[..],"values":[..],"states":[..]}}. */
+	private List<Sample> toSamples(JsonNode result) {
+		JsonNode timestamps = result.path("timestamps");
+		JsonNode values = result.path("values");
+		JsonNode states = result.path("states");
+		if (!timestamps.isArray() || !values.isArray() || timestamps.size() != values.size()) {
+			throw new HistorianException("The Historian's time series has an unexpected format.");
+		}
+		List<Sample> samples = new ArrayList<>(timestamps.size());
+		for (int i = 0; i < timestamps.size(); i++) {
+			samples.add(new Sample(timestamps.get(i).asLong(), toValue(values.get(i)), states.path(i).asInt(0)));
+		}
+		return samples;
+	}
+
+	private static Object toValue(JsonNode value) {
+		if (value == null || value.isNull()) {
+			return null;
+		}
+		if (value.isNumber()) {
+			return value.asDouble();
+		}
+		if (value.isBoolean()) {
+			return value.asBoolean() ? 1.0 : 0.0;
+		}
+		return value.asString();
 	}
 
 	/**
