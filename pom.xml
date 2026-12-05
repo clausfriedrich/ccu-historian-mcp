@@ -3,7 +3,7 @@
 
   <groupId>de.clausfriedrich</groupId>
   <artifactId>ccu-historian-mcp</artifactId>
-  <version>0.3.0</version>
+  <version>0.4.0-SNAPSHOT</version>
   <packaging>jar</packaging>
 
   <name>ccu-historian-mcp</name>
