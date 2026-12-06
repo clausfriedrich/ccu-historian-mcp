@@ -1,4 +1,4 @@
-# Only pom.xml and src/ are needed to build the image.
+# Only pom.xml, src/ and examples/ (used by a test) are needed to build the image.
 .git
 .gitignore
 .dockerignore

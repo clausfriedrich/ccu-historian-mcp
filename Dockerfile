@@ -11,6 +11,8 @@ WORKDIR /src
 
 COPY pom.xml .
 COPY src ./src
+# A test checks that the documented example file is valid.
+COPY examples ./examples
 
 # The cache mount keeps the local Maven repository between builds (needs BuildKit).
 # "package" also runs the tests.
