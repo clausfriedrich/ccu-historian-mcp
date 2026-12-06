@@ -77,8 +77,8 @@ public class GetDataPointDetailsTool {
 			long id = ToolSupport.id(args, "id");
 			Instant now = clock.instant();
 			String begin = ToolSupport.string(args, "begin");
-			TimeRange range = TimeSpec.parseRange(begin == null || begin.isBlank() ? DEFAULT_BEGIN : begin,
-					ToolSupport.string(args, "end"), now);
+			TimeRange range = ToolSupport.range(begin == null || begin.isBlank() ? DEFAULT_BEGIN : begin,
+					ToolSupport.string(args, "end"), now, historian, List.of(id));
 			DataPoint dp = ToolSupport.require(ToolSupport.dataPointsById(historian), id);
 
 			Map<String, Object> response = ToolSupport.response(null);

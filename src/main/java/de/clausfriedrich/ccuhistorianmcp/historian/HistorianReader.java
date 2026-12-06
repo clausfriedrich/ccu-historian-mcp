@@ -39,4 +39,13 @@ public interface HistorianReader {
 	 */
 	Optional<Sample> getHeldValueAt(long id, Instant at);
 
+	/**
+	 * Latest end of a time range that makes sense for the data point. The archive
+	 * has no future values, so this is {@code now}; computed data points that can
+	 * be calculated ahead (astronomy) return a later time.
+	 */
+	default Instant latestEnd(long id, Instant now) {
+		return now;
+	}
+
 }

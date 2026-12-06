@@ -1,6 +1,7 @@
 package de.clausfriedrich.ccuhistorianmcp;
 
 import java.time.Clock;
+import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,6 +19,8 @@ import de.clausfriedrich.ccuhistorianmcp.tools.GetStatisticsTool;
 import de.clausfriedrich.ccuhistorianmcp.tools.GetTimeSeriesTool;
 import de.clausfriedrich.ccuhistorianmcp.tools.ListRoomsAndFunctionsTool;
 import de.clausfriedrich.ccuhistorianmcp.tools.SearchDataPointsTool;
+import de.clausfriedrich.ccuhistorianmcp.virtual.VirtualConfig;
+import de.clausfriedrich.ccuhistorianmcp.virtual.VirtualHistorian;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.server.McpServer;
@@ -53,8 +56,13 @@ public final class CcuHistorianMcpServer {
 			Consumption from meter readings: 'get_counter_delta'. \
 			Raw values in detail: 'get_timeseries'. Metadata and whether a sensor still reports: \
 			'get_datapoint_details'. \
+			Data points with negative IDs ('computed': true) are computed by this server, e.g. sunrise and \
+			sunset, twilight and the moon from the location; find them with 'search_datapoints' like any other. \
+			Their states (BOOL) consist only of their changes: rise and set times come from 'get_timeseries', \
+			durations such as the day length from 'get_state_durations'. Only for them may a range lie in the \
+			future. \
 			The evaluations compute on the server; prefer them to loading raw values. \
-			Times: ISO 8601 with offset, 'now', 'today', 'yesterday', '-12h', '-7d', 'yesterday+18h'. \
+			Times: ISO 8601 with offset, 'now', 'today', 'yesterday', 'tomorrow', '-12h', '-7d', 'yesterday+18h'. \
 			All results use local time Europe/Berlin and state the resolved range. \
 			Check timestamps: a sensor whose latest value is old has stopped reporting.""";
 
@@ -64,9 +72,11 @@ public final class CcuHistorianMcpServer {
 	public static void main(String[] args) {
 		HistorianConfig historianConfig;
 		ServerConfig serverConfig;
+		Optional<VirtualConfig> virtualConfig;
 		try {
 			historianConfig = HistorianConfig.fromEnvironment(System.getenv());
 			serverConfig = ServerConfig.fromEnvironment(System.getenv());
+			virtualConfig = VirtualConfig.fromEnvironment(System.getenv());
 		}
 		catch (IllegalArgumentException e) {
 			log.error("Configuration error: {}", e.getMessage());
@@ -75,7 +85,12 @@ public final class CcuHistorianMcpServer {
 		}
 
 		McpJsonMapper jsonMapper = McpJsonDefaults.getMapper();
-		HistorianReader historian = new HistorianClient(historianConfig);
+		HistorianReader archive = new HistorianClient(historianConfig);
+		// Virtual data points are computed in front of the Historian; the tools do not notice the difference.
+		HistorianReader historian = virtualConfig
+			.<HistorianReader>map(config -> new VirtualHistorian(archive, config, Clock.tickMillis(TimeSpec.ZONE)))
+			.orElse(archive);
+		int virtualCount = virtualConfig.map(config -> config.dataPoints().size()).orElse(0);
 
 		switch (serverConfig.transport()) {
 			case STDIO -> {
@@ -109,7 +124,9 @@ public final class CcuHistorianMcpServer {
 				// Jetty's threads keep the process alive until it is stopped.
 			}
 		}
-		log.info("{} {} started, {}, {}", SERVER_NAME, version(), serverConfig, historianConfig);
+		// the location of the virtual data points is private and not logged
+		log.info("{} {} started, {}, {}, {} virtual data points", SERVER_NAME, version(), serverConfig,
+				historianConfig, virtualCount);
 	}
 
 	/**

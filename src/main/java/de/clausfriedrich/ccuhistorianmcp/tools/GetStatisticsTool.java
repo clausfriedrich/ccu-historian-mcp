@@ -81,7 +81,7 @@ public class GetStatisticsTool {
 		return ToolSupport.run(NAME, () -> {
 			Map<String, Object> args = ToolSupport.args(request);
 			List<Long> ids = ToolSupport.ids(args, "ids");
-			TimeRange range = ToolSupport.range(args, clock.instant());
+			TimeRange range = ToolSupport.range(args, clock.instant(), historian, ids);
 			String intervalText = ToolSupport.string(args, "interval");
 			List<TimeRange> intervals = Intervals.of(intervalText, range, ids.size());
 			Map<Long, DataPoint> byId = ToolSupport.dataPointsById(historian);

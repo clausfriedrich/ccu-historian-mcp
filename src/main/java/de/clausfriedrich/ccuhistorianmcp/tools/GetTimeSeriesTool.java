@@ -79,7 +79,7 @@ public class GetTimeSeriesTool {
 		return ToolSupport.run(NAME, () -> {
 			Map<String, Object> args = ToolSupport.args(request);
 			long id = ToolSupport.id(args, "id");
-			TimeRange range = ToolSupport.range(args, clock.instant());
+			TimeRange range = ToolSupport.range(args, clock.instant(), historian, List.of(id));
 			int limit = Math.min(Math.max(ToolSupport.integer(args, "limit", DEFAULT_LIMIT), 1), MAX_LIMIT);
 			DataPoint dp = ToolSupport.require(ToolSupport.dataPointsById(historian), id);
 

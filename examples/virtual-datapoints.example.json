@@ -1,0 +1,17 @@
+{
+  "location": { "latitude": 52.52, "longitude": 13.40, "elevation": 35 },
+  "virtualDataPoints": [
+    { "id": -1, "name": "Sun above horizon", "category": "Astronomy", "calculation": "sunAbove", "angle": "visual" },
+    { "id": -2, "name": "Civil twilight", "category": "Astronomy", "calculation": "sunAbove", "angle": "civil" },
+    { "id": -3, "name": "Nautical twilight", "category": "Astronomy", "calculation": "sunAbove", "angle": "nautical" },
+    { "id": -4, "name": "Astronomical twilight", "category": "Astronomy", "calculation": "sunAbove", "angle": "astronomical" },
+    { "id": -5, "name": "Golden hour", "category": "Astronomy", "calculation": "goldenHour" },
+    { "id": -6, "name": "Blue hour", "category": "Astronomy", "calculation": "blueHour" },
+    { "id": -7, "name": "Sun altitude", "category": "Astronomy", "calculation": "sunAltitude" },
+    { "id": -8, "name": "Sun azimuth", "category": "Astronomy", "calculation": "sunAzimuth" },
+    { "id": -9, "name": "Moon above horizon", "category": "Astronomy", "calculation": "moonAbove" },
+    { "id": -10, "name": "Moon altitude", "category": "Astronomy", "calculation": "moonAltitude" },
+    { "id": -11, "name": "Moon azimuth", "category": "Astronomy", "calculation": "moonAzimuth" },
+    { "id": -12, "name": "Moon illumination", "category": "Astronomy", "calculation": "moonIllumination" }
+  ]
+}

@@ -108,6 +108,10 @@ public class GetCounterDeltaTool {
 		if (dp == null) {
 			return ToolSupport.unknownEntry(id);
 		}
+		if (dp.isComputed()) {
+			return ToolSupport.errorEntry(dp, ToolSupport.name(dp) + " is computed by the server and is not a meter; "
+					+ "use get_statistics, get_state_durations or get_timeseries.");
+		}
 		if (!TYPES.contains(dp.type()) || !dp.isNumeric()) {
 			return ToolSupport.errorEntry(dp, ToolSupport.name(dp) + " has type " + dp.type() + "; " + NAME
 					+ " works only for numeric meter readings (FLOAT, INTEGER). Use get_state_durations for "

@@ -25,9 +25,11 @@ The evaluations are computed by the server from the raw values, so that Claude d
 to load large amounts of data. Rules common to all tools:
 
 - **Times:** ISO 8601 with offset (`2026-12-04T22:00:00+01:00`), a date (`2026-12-04`),
-  `now`, `today`, `yesterday`, relative to now (`-30m`, `-12h`, `-7d`, `-2w`) or relative to a
-  day in local clock time (`yesterday+18h`, `today+8h`). The end defaults to now and is capped
-  at now. Every response states the resolved range with offset.
+  `now`, `today`, `yesterday`, `tomorrow`, relative to now (`-30m`, `-12h`, `-7d`, `-2w`) or
+  relative to a day in local clock time (`yesterday+18h`, `today+8h`). The end defaults to now
+  and is capped at now; only calls that ask exclusively for
+  [virtual data points](#virtual-data-points) may reach up to 10 years ahead. Every response
+  states the resolved range with offset.
 - **Intervals:** `15m`, `1h`, `1d`, `1w`, `1mo`. Days start at local midnight in
   Europe/Berlin and have 23 or 25 hours on clock changes; weeks start on Monday.
   The first and last interval are cut to the range.
@@ -47,7 +49,8 @@ to load large amounts of data. Rules common to all tools:
   without values has `count` 0.
 - **State durations:** the state at the begin is the last value before it (Historian
   `getTimeSeries`, which holds the previous value). Without one, the time until the first
-  value is reported as `unknownSeconds`. Time after now is not counted.
+  value is reported as `unknownSeconds`. Time after now is not counted (except for virtual
+  data points, which may be computed ahead).
 - **Counter delta:** the increase between two readings counts for the interval of the later
   one; the reference is the last reading up to 31 days before the begin. A drop to less than
   half is an overflow (previous value at least 90 % of the attribute `maximum`) or otherwise a
@@ -55,6 +58,63 @@ to load large amounts of data. Rules common to all tools:
 - **`historyDisabled`** only switches off recording: the Historian drops new values, older
   values stay readable. The Historian also sets it itself when a data point disappears from
   the CCU. Tools report it as a hint, not as an error.
+
+### Virtual data points
+
+Besides the archived data points, the server can offer data points that it computes itself.
+They have negative IDs, the interface `Computed`, carry `"computed": true` in the results and
+are found by `search_datapoints` like any other. The tools evaluate them like archived ones.
+They are defined in a JSON file named by `VIRTUAL_DATAPOINTS_FILE`; without it there are none.
+So far there are astronomy calculations for a location, based on
+[commons-suncalc](https://shredzone.org/maven/commons-suncalc/) (accuracy about one minute):
+
+| `calculation` | Type | Values |
+|---|---|---|
+| `sunAbove` with `angle` | BOOL | 1 while the sun is above the angle. `visual`: sunrise/sunset (upper edge, with refraction); `civil` (-6°), `nautical` (-12°), `astronomical` (-18°): begin of dawn/end of dusk; or a number of degrees (centre of the sun) |
+| `goldenHour` | BOOL | 1 while the sun is between -4° and +6° |
+| `blueHour` | BOOL | 1 while the sun is between -8° and -4° |
+| `moonAbove` | BOOL | 1 while the moon is above the horizon (upper edge, with refraction) |
+| `sunAltitude`, `moonAltitude` | FLOAT, ° | Altitude of the centre, with refraction; negative below the horizon |
+| `sunAzimuth`, `moonAzimuth` | FLOAT, ° | Direction: 0 north, 90 east, 180 south, 270 west |
+| `moonIllumination` | FLOAT, % | Illuminated fraction: 0 new moon, 100 full moon |
+
+- **States (BOOL)** consist only of their changes, like a switch in the archive: the values
+  of `get_timeseries` are the rise and set times, `get_state_durations` gives the day length,
+  `get_latest_values` the current state and since when it holds. Days without a change (no
+  astronomical night around midsummer in most of Germany, days without moonrise or moonset)
+  simply have no value. Changes are computed per UTC day, so a result does not depend on how a
+  range is split.
+- **Measured values (FLOAT)** have one value every 5 minutes, at full 5 minutes. The maximum
+  of `sunAltitude` in a day gives the highest position of the sun with its time. A mean of an
+  azimuth across north (360° to 0°) is not meaningful.
+- **Future:** ranges may reach up to 10 years ahead if a call asks only for virtual data
+  points; mixed calls are capped at now. `get_counter_delta` rejects virtual data points.
+
+File format (an example is in [`examples/virtual-datapoints.example.json`](examples/virtual-datapoints.example.json)):
+
+```json
+{
+  "location": { "latitude": 52.52, "longitude": 13.40, "elevation": 35 },
+  "virtualDataPoints": [
+    { "id": -1, "name": "Sun above horizon", "category": "Astronomy", "calculation": "sunAbove", "angle": "visual" },
+    { "id": -2, "name": "Civil twilight", "category": "Astronomy", "calculation": "sunAbove", "angle": "civil" },
+    { "id": -3, "name": "Moon above horizon", "category": "Astronomy", "calculation": "moonAbove" },
+    { "id": -4, "name": "Sun altitude", "category": "Astronomy", "calculation": "sunAltitude" }
+  ]
+}
+```
+
+- `location`: `latitude` (-90 to 90, north positive), `longitude` (-180 to 180, east
+  positive), optional `elevation` in metres above sea level (default 0; small effect on the
+  visual sunrise/sunset and the moon). The coordinates are never written to the log.
+- Per data point: `id` (negative, unique), `name` (display name), optional `category` (shown
+  as function, so `search_datapoints` and `list_rooms_and_functions` find it there), optional
+  `room`, `calculation`, and `angle` only for `sunAbove`. Choose names in the language you ask
+  in, because the search compares names.
+- The file is checked completely at start; errors (unknown field, missing value, ID used
+  twice, ...) stop the server with a message naming the entry. A data point in the Historian
+  with the same ID as a virtual one is reported as an error.
+- Changes to the file take effect after a restart.
 
 Transports: STDIO (default, for Claude Desktop) and Streamable HTTP with a bearer token
 (for running in a container, e.g. for Claude Code in the home network).
@@ -85,6 +145,7 @@ Environment variables only, so that no addresses or keys end up in the repositor
 | `MCP_PORT` | no | HTTP port, default `8765` |
 | `MCP_BIND_ADDRESS` | no | Address the HTTP server listens on, default `0.0.0.0` (all interfaces) |
 | `MCP_AUTH_TOKEN` | for `http` | Bearer token clients must send; at least 32 characters |
+| `VIRTUAL_DATAPOINTS_FILE` | no | Path of the JSON file with the [virtual data points](#virtual-data-points) |
 
 If the Historian runs behind a reverse proxy that redirects `http://` to `https://`,
 set `HISTORIAN_URL` to the `https://` address directly. The server deliberately does not
@@ -178,6 +239,10 @@ docker run -d --name ccu-historian-mcp -p 8765:8765 -e HISTORIAN_URL=http://<his
   since Docker 23).
 - Health check: the runtime image contains neither curl nor wget, so `HEALTHCHECK` runs the
   small class `HealthCheck` from the JAR, which calls `/health` inside the container.
+- Virtual data points: mount the folder with the file read-only and point the variable at
+  it, e.g. `-v /volume1/docker/ccu-historian-mcp:/config:ro -e VIRTUAL_DATAPOINTS_FILE=/config/virtual-datapoints.json`.
+  The server runs as user ID 10001 in the container, so the file must be readable for it
+  (e.g. readable for everyone).
 - If the Historian uses a certificate from your own CA, the base image can add it:
   mount it to `/certificates/<name>.crt` and set `USE_SYSTEM_CA_CERTS=1`
   (see the [eclipse-temurin image](https://hub.docker.com/_/eclipse-temurin)).
@@ -251,6 +316,12 @@ de.clausfriedrich.ccuhistorianmcp
 │   ├── HistorianClient        JSON-RPC over the JDK HttpClient
 │   ├── DataPoint, Sample      data model
 │   └── DataPointSearch        search filter logic
+├── virtual                    virtual data points, computed by the server
+│   ├── VirtualConfig          VIRTUAL_DATAPOINTS_FILE, file format and checks
+│   ├── VirtualHistorian       adds them in front of the Historian (a HistorianReader)
+│   ├── VirtualDataPoint       description and values of one virtual data point
+│   ├── Calculation            the available calculations
+│   └── Astronomy              sun and moon via commons-suncalc
 ├── analysis                   pure computation, no network, no MCP
 │   ├── TimeSpec, TimeRange    time specifications, Europe/Berlin
 │   ├── IntervalSpec           intervals in local time

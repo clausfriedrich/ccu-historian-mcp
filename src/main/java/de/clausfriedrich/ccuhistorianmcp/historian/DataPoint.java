@@ -28,6 +28,18 @@ public record DataPoint(Long idx, DataPointId id, Boolean continuous, Boolean hi
 	}
 
 	/**
+	 * Interface ID of data points that this server computes itself (virtual data points).
+	 * Chosen to differ from the CCU interface names (BidCos-RF, HmIP-RF, VirtualDevices, SysVar, ...);
+	 * computed data points also have negative IDs.
+	 */
+	public static final String COMPUTED_INTERFACE = "Computed";
+
+	/** Whether the server computes this data point itself instead of reading it from the archive. */
+	public boolean isComputed() {
+		return id != null && COMPUTED_INTERFACE.equals(id.interfaceId());
+	}
+
+	/**
 	 * @param interfaceId e.g. {@code BidCos-RF}, {@code HmIP-RF}, {@code SysVar}
 	 * @param address     device or channel address, e.g. {@code HEQ0123456:1}
 	 * @param identifier  parameter name, e.g. {@code TEMPERATURE}

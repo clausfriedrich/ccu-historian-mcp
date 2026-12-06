@@ -194,6 +194,29 @@ final class ToolSupport {
 		return TimeSpec.parseRange(requiredString(args, "begin"), string(args, "end"), now);
 	}
 
+	/**
+	 * Range for the given IDs. The end may lie in the future only if every ID allows it
+	 * (computed astronomy data points); otherwise it is capped at now as usual.
+	 */
+	static TimeRange range(Map<String, Object> args, Instant now, HistorianReader historian, Collection<Long> ids) {
+		return range(requiredString(args, "begin"), string(args, "end"), now, historian, ids);
+	}
+
+	static TimeRange range(String begin, String end, Instant now, HistorianReader historian, Collection<Long> ids) {
+		return TimeSpec.parseRange(begin, end, now, latestEnd(now, historian, ids));
+	}
+
+	private static Instant latestEnd(Instant now, HistorianReader historian, Collection<Long> ids) {
+		Instant latest = null;
+		for (long id : ids) {
+			Instant end = historian.latestEnd(id, now);
+			if (latest == null || end.isBefore(latest)) {
+				latest = end;
+			}
+		}
+		return latest == null || latest.isBefore(now) ? now : latest;
+	}
+
 	// --- data points ---
 
 	static Map<Long, DataPoint> dataPointsById(HistorianReader historian) {
@@ -238,6 +261,9 @@ final class ToolSupport {
 		putIfPresent(header, "iseName", dp.iseName());
 		putIfPresent(header, "unit", dp.unit());
 		putIfPresent(header, "type", dp.type());
+		if (dp.isComputed()) {
+			header.put("computed", true);
+		}
 		return header;
 	}
 
@@ -255,6 +281,12 @@ final class ToolSupport {
 
 	/** Message when a range contains no values, with the last value and a hint on disabled recording. */
 	static String noDataMessage(DataPoint dp, TimeRange range, Sample latest) {
+		if (dp.isComputed()) {
+			// only states can have no values in a range: they consist of their changes
+			return name(dp) + " does not change between " + TimeSpec.format(range.begin()) + " and "
+					+ TimeSpec.format(range.end()) + " (e.g. no rise or set in this range). "
+					+ "Use get_state_durations to see the state in the range, or a longer range.";
+		}
 		StringBuilder sb = new StringBuilder();
 		sb.append(name(dp)).append(" has no values between ").append(TimeSpec.format(range.begin())).append(" and ")
 			.append(TimeSpec.format(range.end())).append('.');

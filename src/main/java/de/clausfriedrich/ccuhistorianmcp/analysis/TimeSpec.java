@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
  * <li>ISO 8601 with offset: {@code 2026-12-04T22:00:00+01:00}, {@code 2026-12-04T21:00:00Z}</li>
  * <li>ISO 8601 without offset (local time): {@code 2026-12-04T22:00}</li>
  * <li>a date (start of that local day): {@code 2026-12-04}</li>
- * <li>{@code now}, {@code today} (start of the current local day), {@code yesterday}</li>
+ * <li>{@code now}, {@code today} (start of the current local day), {@code yesterday}, {@code tomorrow}</li>
  * <li>relative to now: {@code -30m}, {@code -12h}, {@code -7d}, {@code -2w}; days and weeks
  * are calendar days in local time (a day across a clock change has 23 or 25 hours)</li>
  * <li>relative to a day, in local clock time: {@code yesterday+18h}, {@code today+8h},
@@ -35,13 +35,14 @@ public final class TimeSpec {
 
 	/** Short description of the accepted forms, for tool descriptions and error messages. */
 	public static final String FORMATS = "ISO 8601 with offset (e.g. '2026-12-04T22:00:00+01:00'), a date "
-			+ "('2026-12-04' = start of that day), 'now', 'today', 'yesterday', relative to now "
+			+ "('2026-12-04' = start of that day), 'now', 'today', 'yesterday', 'tomorrow', relative to now "
 			+ "('-30m', '-12h', '-7d', '-2w') or relative to a day in local clock time "
-			+ "('yesterday+18h' = 18:00 yesterday, 'today+8h', 'today-7d')";
+			+ "('yesterday+18h' = 18:00 yesterday, 'today+8h', 'today-7d'). Times after now only for "
+			+ "computed data points (negative IDs, e.g. astronomy)";
 
-	/** Optional anchor, optional signed offset: "-12h", "today", "yesterday+18h", "today-1d". */
+	/** Optional anchor, optional signed offset: "-12h", "today", "yesterday+18h", "today-1d", "tomorrow+6h". */
 	private static final Pattern RELATIVE = Pattern
-		.compile("(now|today|yesterday)?\\s*(([+-])\\s*(\\d{1,9})\\s*(m|min|h|d|w))?");
+		.compile("(now|today|yesterday|tomorrow)?\\s*(([+-])\\s*(\\d{1,9})\\s*(m|min|h|d|w))?");
 
 	private TimeSpec() {
 	}
@@ -62,6 +63,7 @@ public final class TimeSpec {
 			ZonedDateTime base = switch (m.group(1) == null ? "now" : m.group(1)) {
 				case "today" -> now.atZone(ZONE).toLocalDate().atStartOfDay(ZONE);
 				case "yesterday" -> now.atZone(ZONE).toLocalDate().minusDays(1).atStartOfDay(ZONE);
+				case "tomorrow" -> now.atZone(ZONE).toLocalDate().plusDays(1).atStartOfDay(ZONE);
 				default -> now.atZone(ZONE);
 			};
 			if (m.group(2) == null) {
@@ -117,14 +119,23 @@ public final class TimeSpec {
 	 * the archive has no future values.
 	 */
 	public static TimeRange parseRange(String begin, String end, Instant now) {
+		return parseRange(begin, end, now, now);
+	}
+
+	/**
+	 * Parses begin and end. The end defaults to now and is capped at {@code latestEnd}
+	 * (now for archived data, later for data points computed ahead, e.g. astronomy).
+	 */
+	public static TimeRange parseRange(String begin, String end, Instant now, Instant latestEnd) {
 		Instant b = parse(begin, now);
 		Instant e = (end == null || end.isBlank()) ? now : parse(end, now);
-		if (e.isAfter(now)) {
-			e = now;
+		if (e.isAfter(latestEnd)) {
+			e = latestEnd;
 		}
 		if (!b.isBefore(e)) {
 			throw new IllegalArgumentException("The begin (" + format(b) + ") must be before the end (" + format(e)
-					+ "; the end is at most now).");
+					+ (latestEnd.equals(now) ? "; the end is at most now)."
+							: "; the end is at most " + format(latestEnd) + " and defaults to now)."));
 		}
 		return new TimeRange(b, e);
 	}

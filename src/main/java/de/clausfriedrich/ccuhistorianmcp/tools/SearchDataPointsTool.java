@@ -184,6 +184,11 @@ public class SearchDataPointsTool {
 		if (Boolean.TRUE.equals(dp.historyHidden())) {
 			item.put("historyHidden", true);
 		}
+		if (dp.isComputed()) {
+			// the comment explains what the values mean (e.g. that the changes are sunrise and sunset)
+			item.put("computed", true);
+			putIfPresent(item, "comment", dp.attributes().comment());
+		}
 		return item;
 	}
 
