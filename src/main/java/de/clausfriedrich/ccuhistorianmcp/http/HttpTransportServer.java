@@ -11,6 +11,7 @@ import org.eclipse.jetty.server.ServerConnector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import de.clausfriedrich.ccuhistorianmcp.limits.RateLimiter;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpSyncServer;
@@ -26,7 +27,7 @@ import jakarta.servlet.DispatcherType;
  * </ul>
  * Requests with an {@code Origin} header are rejected (403): MCP clients such as
  * Claude Code do not send one, browsers do. This blocks web pages in the home
- * network from talking to the server.
+ * network from talking to the server. Requests per minute are limited, see {@link RateLimitFilter}.
  */
 public final class HttpTransportServer implements AutoCloseable {
 
@@ -54,11 +55,13 @@ public final class HttpTransportServer implements AutoCloseable {
 	 * @param bindAddress address to listen on, e.g. {@code 0.0.0.0}
 	 * @param port        port to listen on; 0 picks a free port (for tests)
 	 * @param token       bearer token that clients must send
+	 * @param requestsPerMinute requests with the token, and separately those without it, per minute
 	 * @param jsonMapper  JSON mapper of the SDK
 	 * @param mcpBuilder  finishes the MCP server: server info, tools, ... and {@code build()}
 	 * @throws Exception if Jetty cannot start, e.g. because the port is in use
 	 */
-	public static HttpTransportServer start(String bindAddress, int port, String token, McpJsonMapper jsonMapper,
+	public static HttpTransportServer start(String bindAddress, int port, String token, int requestsPerMinute,
+			McpJsonMapper jsonMapper,
 			Function<McpServer.StreamableSyncSpecification, McpSyncServer> mcpBuilder) throws Exception {
 		HttpServletStreamableServerTransportProvider transport = HttpServletStreamableServerTransportProvider
 			.builder()
@@ -82,9 +85,14 @@ public final class HttpTransportServer implements AutoCloseable {
 		mcpHolder.setAsyncSupported(true); // the SDK answers asynchronously (server-sent events)
 		context.addServlet(mcpHolder, MCP_ENDPOINT);
 
-		FilterHolder tokenFilter = new FilterHolder(new BearerTokenFilter(token));
+		FilterHolder tokenFilter = new FilterHolder(new BearerTokenFilter(token, new RateLimiter(requestsPerMinute)));
 		tokenFilter.setAsyncSupported(true);
 		context.addFilter(tokenFilter, MCP_ENDPOINT, EnumSet.of(DispatcherType.REQUEST));
+
+		// after the token filter: filters run in the order in which they are added
+		FilterHolder rateFilter = new FilterHolder(new RateLimitFilter(new RateLimiter(requestsPerMinute)));
+		rateFilter.setAsyncSupported(true);
+		context.addFilter(rateFilter, MCP_ENDPOINT, EnumSet.of(DispatcherType.REQUEST));
 
 		context.addServlet(new ServletHolder(new HealthServlet()), HEALTH_ENDPOINT);
 

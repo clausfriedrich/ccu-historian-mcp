@@ -7,6 +7,7 @@ import java.security.MessageDigest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import de.clausfriedrich.ccuhistorianmcp.limits.RateLimiter;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -21,6 +22,10 @@ import jakarta.servlet.http.HttpServletResponse;
  * <p>
  * The comparison takes the same time no matter where the tokens differ, so the
  * token cannot be guessed character by character from response times.
+ * <p>
+ * Requests without the right token have their own limit per minute; beyond it they get 429 and
+ * are no longer logged one by one, so that a flood of them does not fill the log. Requests with
+ * the right token are never affected by it.
  */
 public class BearerTokenFilter implements Filter {
 
@@ -30,11 +35,15 @@ public class BearerTokenFilter implements Filter {
 
 	private final byte[] expected;
 
-	public BearerTokenFilter(String token) {
+	private final RateLimiter rejections;
+
+	/** @param rejections limit for the requests without the right token */
+	public BearerTokenFilter(String token, RateLimiter rejections) {
 		if (token == null || token.isBlank()) {
 			throw new IllegalArgumentException("The token must not be empty.");
 		}
 		this.expected = token.getBytes(StandardCharsets.UTF_8);
+		this.rejections = rejections;
 	}
 
 	@Override
@@ -44,6 +53,14 @@ public class BearerTokenFilter implements Filter {
 		HttpServletResponse httpResponse = (HttpServletResponse) response;
 		if (isAuthorized(httpRequest.getHeader("Authorization"))) {
 			chain.doFilter(request, response);
+			return;
+		}
+		RateLimiter.Decision decision = rejections.request();
+		if (!decision.allowed()) {
+			if (decision.firstRefusal()) {
+				log.warn("Too many requests with missing or wrong bearer token, answering 429 until the rate drops");
+			}
+			RateLimitFilter.refuse(httpResponse, decision);
 			return;
 		}
 		log.warn("Rejected {} {} from {}: missing or wrong bearer token", httpRequest.getMethod(),

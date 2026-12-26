@@ -6,9 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import de.clausfriedrich.ccuhistorianmcp.limits.RateLimiter;
+
 class BearerTokenFilterTest {
 
-	private final BearerTokenFilter filter = new BearerTokenFilter("correct-token");
+	private final BearerTokenFilter filter = new BearerTokenFilter("correct-token", new RateLimiter(60));
 
 	@Test
 	void acceptsCorrectToken() {
@@ -29,7 +31,7 @@ class BearerTokenFilterTest {
 
 	@Test
 	void requiresToken() {
-		assertThrows(IllegalArgumentException.class, () -> new BearerTokenFilter(" "));
+		assertThrows(IllegalArgumentException.class, () -> new BearerTokenFilter(" ", new RateLimiter(60)));
 	}
 
 }

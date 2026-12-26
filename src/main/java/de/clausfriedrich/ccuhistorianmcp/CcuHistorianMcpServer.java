@@ -11,6 +11,8 @@ import de.clausfriedrich.ccuhistorianmcp.historian.HistorianClient;
 import de.clausfriedrich.ccuhistorianmcp.historian.HistorianConfig;
 import de.clausfriedrich.ccuhistorianmcp.historian.HistorianReader;
 import de.clausfriedrich.ccuhistorianmcp.http.HttpTransportServer;
+import de.clausfriedrich.ccuhistorianmcp.limits.CallLimiter;
+import de.clausfriedrich.ccuhistorianmcp.limits.Limits;
 import de.clausfriedrich.ccuhistorianmcp.tools.GetCounterDeltaTool;
 import de.clausfriedrich.ccuhistorianmcp.tools.GetDataPointDetailsTool;
 import de.clausfriedrich.ccuhistorianmcp.tools.GetLatestValuesTool;
@@ -64,6 +66,7 @@ public final class CcuHistorianMcpServer {
 			The evaluations compute on the server; prefer them to loading raw values. \
 			Times: ISO 8601 with offset, 'now', 'today', 'yesterday', 'tomorrow', '-12h', '-7d', 'yesterday+18h'. \
 			All results use local time Europe/Berlin and state the resolved range. \
+			A range may cover at most %d days per call; split longer ones into several calls. \
 			Check timestamps: a sensor whose latest value is old has stopped reporting.""";
 
 	private CcuHistorianMcpServer() {
@@ -73,10 +76,12 @@ public final class CcuHistorianMcpServer {
 		HistorianConfig historianConfig;
 		ServerConfig serverConfig;
 		Optional<VirtualConfig> virtualConfig;
+		Limits limits;
 		try {
 			historianConfig = HistorianConfig.fromEnvironment(System.getenv());
 			serverConfig = ServerConfig.fromEnvironment(System.getenv());
 			virtualConfig = VirtualConfig.fromEnvironment(System.getenv());
+			limits = Limits.fromEnvironment(System.getenv());
 		}
 		catch (IllegalArgumentException e) {
 			log.error("Configuration error: {}", e.getMessage());
@@ -95,7 +100,7 @@ public final class CcuHistorianMcpServer {
 		switch (serverConfig.transport()) {
 			case STDIO -> {
 				McpSyncServer server = configure(McpServer.sync(new StdioServerTransportProvider(jsonMapper)),
-						historian, jsonMapper)
+						historian, jsonMapper, limits)
 					.build();
 				Runtime.getRuntime().addShutdownHook(new Thread(server::closeGracefully, "mcp-shutdown"));
 				// No need to wait here: the STDIO transport keeps the process alive with its own
@@ -105,8 +110,8 @@ public final class CcuHistorianMcpServer {
 				HttpTransportServer server;
 				try {
 					server = HttpTransportServer.start(serverConfig.bindAddress(), serverConfig.port(),
-							serverConfig.authToken(), jsonMapper,
-							spec -> configure(spec, historian, jsonMapper).build());
+							serverConfig.authToken(), limits.requestsPerMinute(), jsonMapper,
+							spec -> configure(spec, historian, jsonMapper, limits).build());
 				}
 				catch (Exception e) {
 					log.error("Could not start the HTTP server: {}", e.getMessage());
@@ -125,8 +130,8 @@ public final class CcuHistorianMcpServer {
 			}
 		}
 		// the location of the virtual data points is private and not logged
-		log.info("{} {} started, {}, {}, {} virtual data points", SERVER_NAME, version(), serverConfig,
-				historianConfig, virtualCount);
+		log.info("{} {} started, {}, {}, {}, {} virtual data points", SERVER_NAME, version(), serverConfig,
+				historianConfig, limits, virtualCount);
 	}
 
 	/**
@@ -134,27 +139,28 @@ public final class CcuHistorianMcpServer {
 	 * (and by the tests), so that STDIO and HTTP offer exactly the same.
 	 */
 	public static <S extends McpServer.SyncSpecification<S>> S configure(S spec, HistorianReader historian,
-			McpJsonMapper jsonMapper) {
+			McpJsonMapper jsonMapper, Limits limits) {
 		// whole milliseconds, like the Historian's timestamps
-		return configure(spec, historian, jsonMapper, Clock.tickMillis(TimeSpec.ZONE));
+		return configure(spec, historian, jsonMapper, limits, Clock.tickMillis(TimeSpec.ZONE));
 	}
 
 	/** As above, with a fixed clock for tests. */
 	public static <S extends McpServer.SyncSpecification<S>> S configure(S spec, HistorianReader historian,
-			McpJsonMapper jsonMapper, Clock clock) {
+			McpJsonMapper jsonMapper, Limits limits, Clock clock) {
+		CallLimiter limiter = new CallLimiter(limits);
 		// The SDK's builder methods return the general type SyncSpecification<S>, not S.
 		// They modify the builder itself, so we call them one by one and return the original object.
 		spec.serverInfo(SERVER_NAME, version());
-		spec.instructions(INSTRUCTIONS);
+		spec.instructions(INSTRUCTIONS.formatted(limits.rangeDays()));
 		spec.capabilities(ServerCapabilities.builder().tools(false).build());
-		spec.tools(new SearchDataPointsTool(historian, jsonMapper, clock).specification(),
-				new ListRoomsAndFunctionsTool(historian, jsonMapper).specification(),
-				new GetLatestValuesTool(historian, jsonMapper, clock).specification(),
-				new GetStatisticsTool(historian, jsonMapper, clock).specification(),
-				new GetTimeSeriesTool(historian, jsonMapper, clock).specification(),
-				new GetStateDurationsTool(historian, jsonMapper, clock).specification(),
-				new GetCounterDeltaTool(historian, jsonMapper, clock).specification(),
-				new GetDataPointDetailsTool(historian, jsonMapper, clock).specification());
+		spec.tools(limiter.limit(new SearchDataPointsTool(historian, jsonMapper, clock).specification()),
+				limiter.limit(new ListRoomsAndFunctionsTool(historian, jsonMapper).specification()),
+				limiter.limit(new GetLatestValuesTool(historian, jsonMapper, clock).specification()),
+				limiter.limit(new GetStatisticsTool(historian, jsonMapper, clock).specification()),
+				limiter.limit(new GetTimeSeriesTool(historian, jsonMapper, clock).specification()),
+				limiter.limit(new GetStateDurationsTool(historian, jsonMapper, clock).specification()),
+				limiter.limit(new GetCounterDeltaTool(historian, jsonMapper, clock).specification()),
+				limiter.limit(new GetDataPointDetailsTool(historian, jsonMapper, clock).specification()));
 		return spec;
 	}
 

@@ -21,6 +21,7 @@ import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint;
 import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint.Attributes;
 import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint.DataPointId;
 import de.clausfriedrich.ccuhistorianmcp.historian.InMemoryHistorian;
+import de.clausfriedrich.ccuhistorianmcp.limits.Limits;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
@@ -51,10 +52,16 @@ class HttpTransportServerTest {
 
 	@BeforeAll
 	static void start() throws Exception {
-		McpJsonMapper jsonMapper = McpJsonDefaults.getMapper();
-		server = HttpTransportServer.start("127.0.0.1", 0, TOKEN, jsonMapper,
-				spec -> CcuHistorianMcpServer.configure(spec, new InMemoryHistorian(DATA), jsonMapper).build());
+		server = start(60);
 		baseUrl = "http://127.0.0.1:" + server.port();
+	}
+
+	private static HttpTransportServer start(int requestsPerMinute) throws Exception {
+		McpJsonMapper jsonMapper = McpJsonDefaults.getMapper();
+		return HttpTransportServer.start("127.0.0.1", 0, TOKEN, requestsPerMinute, jsonMapper,
+				spec -> CcuHistorianMcpServer
+					.configure(spec, new InMemoryHistorian(DATA), jsonMapper, Limits.DEFAULTS)
+					.build());
 	}
 
 	@AfterAll
@@ -110,6 +117,46 @@ class HttpTransportServerTest {
 	}
 
 	@Test
+	void toolCallsAreLimited() {
+		try (McpSyncClient client = client(TOKEN)) {
+			assertTrue(client.initialize().instructions().contains("at most 366 days"));
+
+			CallToolResult result = client.callTool(CallToolRequest.builder()
+				.name("get_statistics")
+				.arguments(Map.of("ids", List.of(12), "begin", "-400d"))
+				.build());
+
+			assertTrue(result.isError());
+			String text = ((TextContent) result.content().get(0)).text();
+			assertTrue(text.contains("at most 366 days per call"), text);
+		}
+	}
+
+	@Test
+	void requestsPerMinuteAreLimitedSeparatelyWithAndWithoutToken() throws Exception {
+		try (HttpTransportServer limited = start(3)) {
+			String url = "http://127.0.0.1:" + limited.port();
+			for (int i = 0; i < 3; i++) {
+				assertEquals(401, post(url, "wrong-token", null).statusCode());
+			}
+			assertEquals(429, post(url, "wrong-token", null).statusCode());
+
+			for (int i = 0; i < 3; i++) {
+				assertEquals(200, post(url, TOKEN, null).statusCode(), "not affected by the wrong tokens");
+			}
+			HttpResponse<String> refused = post(url, TOKEN, null);
+			assertEquals(429, refused.statusCode());
+			long retryAfter = Long.parseLong(refused.headers().firstValue("Retry-After").orElseThrow());
+			assertTrue(retryAfter > 0 && retryAfter <= 60, "Retry-After: " + retryAfter);
+
+			assertEquals(200, http
+				.send(HttpRequest.newBuilder(URI.create(url + HttpTransportServer.HEALTH_ENDPOINT)).build(),
+						HttpResponse.BodyHandlers.ofString())
+				.statusCode());
+		}
+	}
+
+	@Test
 	void healthNeedsNoToken() throws Exception {
 		HttpResponse<String> response = http.send(
 				HttpRequest.newBuilder(URI.create(baseUrl + HttpTransportServer.HEALTH_ENDPOINT)).GET().build(),
@@ -137,7 +184,11 @@ class HttpTransportServerTest {
 
 	/** Raw MCP "initialize" request, optionally with token and Origin header. */
 	private HttpResponse<String> post(String token, String origin) throws Exception {
-		HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(baseUrl + HttpTransportServer.MCP_ENDPOINT))
+		return post(baseUrl, token, origin);
+	}
+
+	private HttpResponse<String> post(String url, String token, String origin) throws Exception {
+		HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url + HttpTransportServer.MCP_ENDPOINT))
 			.header("Content-Type", "application/json")
 			.header("Accept", "application/json, text/event-stream")
 			.POST(HttpRequest.BodyPublishers.ofString("""

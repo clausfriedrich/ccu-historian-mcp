@@ -22,6 +22,7 @@ import de.clausfriedrich.ccuhistorianmcp.historian.DataPoint;
 import de.clausfriedrich.ccuhistorianmcp.historian.HistorianException;
 import de.clausfriedrich.ccuhistorianmcp.historian.HistorianReader;
 import de.clausfriedrich.ccuhistorianmcp.historian.Sample;
+import de.clausfriedrich.ccuhistorianmcp.limits.CallLimits;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
@@ -191,7 +192,8 @@ final class ToolSupport {
 	}
 
 	static TimeRange range(Map<String, Object> args, Instant now) {
-		return TimeSpec.parseRange(requiredString(args, "begin"), string(args, "end"), now);
+		return CallLimits.current()
+			.checkRange(TimeSpec.parseRange(requiredString(args, "begin"), string(args, "end"), now));
 	}
 
 	/**
@@ -203,7 +205,8 @@ final class ToolSupport {
 	}
 
 	static TimeRange range(String begin, String end, Instant now, HistorianReader historian, Collection<Long> ids) {
-		return TimeSpec.parseRange(begin, end, now, latestEnd(now, historian, ids));
+		return CallLimits.current()
+			.checkRange(TimeSpec.parseRange(begin, end, now, latestEnd(now, historian, ids)));
 	}
 
 	private static Instant latestEnd(Instant now, HistorianReader historian, Collection<Long> ids) {
@@ -334,6 +337,8 @@ final class ToolSupport {
 		long count = 0;
 		Instant begin = range.begin();
 		while (begin.isBefore(range.end())) {
+			// the Historian client checks the time itself, computed data points do not
+			CallLimits.current().checkTime();
 			Instant end = begin.plus(CHUNK);
 			if (end.isAfter(range.end())) {
 				end = range.end();

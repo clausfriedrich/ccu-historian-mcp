@@ -26,6 +26,8 @@ final class FakeHistorian implements AutoCloseable {
 
 	private volatile String location;
 
+	private volatile long bodyDelayMillis;
+
 	volatile String lastMethod;
 
 	volatile String lastQuery;
@@ -55,7 +57,12 @@ final class FakeHistorian implements AutoCloseable {
 			}
 			exchange.sendResponseHeaders(status, bytes.length);
 			try (OutputStream out = exchange.getResponseBody()) {
+				out.flush(); // headers first, then the delayed body
+				Thread.sleep(bodyDelayMillis);
 				out.write(bytes);
+			}
+			catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
 			}
 		});
 		server.start();
@@ -64,6 +71,12 @@ final class FakeHistorian implements AutoCloseable {
 	FakeHistorian respond(int status, String body) {
 		this.status = status;
 		this.responseBody = body;
+		return this;
+	}
+
+	/** Sends the response headers at once, but the body only after this time. */
+	FakeHistorian delayBody(long millis) {
+		this.bodyDelayMillis = millis;
 		return this;
 	}
 
