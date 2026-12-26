@@ -1,11 +1,11 @@
 package de.clausfriedrich.ccuhistorianmcp.historian;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -13,11 +13,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import de.clausfriedrich.ccuhistorianmcp.limits.CallLimits;
+import de.clausfriedrich.ccuhistorianmcp.limits.CallTimeoutException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
@@ -104,6 +110,9 @@ public class HistorianClient implements HistorianReader {
 			}
 			return result;
 		}
+		catch (CallTimeoutException e) {
+			throw e; // otherwise missing values would look like data points without values
+		}
 		catch (HistorianException e) {
 			if (idList.size() == 1) {
 				throw e;
@@ -116,6 +125,9 @@ public class HistorianClient implements HistorianReader {
 				if (sample != null) {
 					result.put(id, sample);
 				}
+			}
+			catch (CallTimeoutException e) {
+				throw e;
 			}
 			catch (HistorianException e) {
 				log.debug("getValue for {} failed: {}", id, e.getMessage());
@@ -185,6 +197,7 @@ public class HistorianClient implements HistorianReader {
 	 * @throws HistorianException on connection, HTTP or Historian errors
 	 */
 	JsonNode call(String method, List<?> params) {
+		Duration timeout = CallLimits.current().remaining(config.timeout());
 		long id = nextId.getAndIncrement();
 		Map<String, Object> request = new LinkedHashMap<>();
 		request.put("id", id);
@@ -193,23 +206,30 @@ public class HistorianClient implements HistorianReader {
 		String requestBody = json.writeValueAsString(request);
 
 		HttpRequest httpRequest = HttpRequest.newBuilder(endpoint)
-			.timeout(config.timeout())
+			.timeout(timeout)
 			.header("Content-Type", "application/json")
 			.header("Accept", "application/json")
 			.POST(HttpRequest.BodyPublishers.ofString(requestBody, StandardCharsets.UTF_8))
 			.build();
 
 		log.debug("Historian call {} (id {})", method, id);
+		// The timeout of the request ends with the response headers; waiting for the future also
+		// limits the time for reading the body.
+		CompletableFuture<HttpResponse<String>> future = http.sendAsync(httpRequest,
+				HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 		HttpResponse<String> response;
 		try {
-			response = http.send(httpRequest, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			response = future.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
 		}
-		catch (IOException e) {
-			// Name the base URL, never the endpoint with the key
-			throw new HistorianException("The Historian at " + config.baseUrl() + " is not reachable: "
-					+ e.getClass().getSimpleName() + (e.getMessage() == null ? "" : " (" + e.getMessage() + ")"), e);
+		catch (TimeoutException e) {
+			future.cancel(true);
+			throw notReachable(e);
+		}
+		catch (ExecutionException e) {
+			throw notReachable(e.getCause());
 		}
 		catch (InterruptedException e) {
+			future.cancel(true);
 			Thread.currentThread().interrupt();
 			throw new HistorianException("The request to the Historian was interrupted.", e);
 		}
@@ -244,6 +264,14 @@ public class HistorianClient implements HistorianReader {
 			throw new HistorianException("The Historian's response contains neither 'result' nor 'error'.");
 		}
 		return rpc.result();
+	}
+
+	/** Names the base URL, never the endpoint with the key. */
+	private HistorianException notReachable(Throwable cause) {
+		CallLimits.current().checkTime(); // the time of the tool call was up, not that of the request
+		return new HistorianException("The Historian at " + config.baseUrl() + " is not reachable: "
+				+ cause.getClass().getSimpleName() + (cause.getMessage() == null ? "" : " (" + cause.getMessage() + ")"),
+				cause);
 	}
 
 	/** Redirect target without query, so that an API key it may contain does not show up in the message. */

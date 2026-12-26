@@ -17,6 +17,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import de.clausfriedrich.ccuhistorianmcp.limits.CallLimiter;
+import de.clausfriedrich.ccuhistorianmcp.limits.CallTimeoutException;
+import de.clausfriedrich.ccuhistorianmcp.limits.Limits;
+import io.modelcontextprotocol.json.McpJsonDefaults;
+import io.modelcontextprotocol.server.McpServerFeatures.SyncToolSpecification;
+import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
+import io.modelcontextprotocol.spec.McpSchema.Tool;
+
 /**
  * The test data in {@code getDataPoint-all.json} is made up (no real
  * addresses): same structure as the response of version 4.1.2, including
@@ -200,6 +208,32 @@ class HistorianClientTest {
 
 		assertTrue(e.getMessage().contains("not reachable"), e.getMessage());
 		assertFalse(e.getMessage().contains("secret"), "key must not appear in the message");
+	}
+
+	@Test
+	void timeoutAlsoCoversTheResponseBody() {
+		fake.respond(200, "{\"id\":1,\"result\":[]}").delayBody(3000);
+		HistorianClient client = new HistorianClient(
+				new HistorianConfig(fake.baseUrl(), null, Duration.ofMillis(300)));
+
+		HistorianException e = assertThrows(HistorianException.class, client::getAllDataPoints);
+
+		assertTrue(e.getMessage().contains("not reachable"), e.getMessage());
+	}
+
+	@Test
+	void endOfTheToolCallIsNotMistakenForMissingValues() {
+		fake.respond(200, "{\"id\":1,\"result\":[]}").delayBody(3000);
+		SyncToolSpecification tool = SyncToolSpecification.builder()
+			.tool(Tool.builder("test", McpJsonDefaults.getMapper(), "{\"type\":\"object\"}").build())
+			.callHandler((exchange, request) -> {
+				assertThrows(CallTimeoutException.class, () -> client(null).getLatestValues(List.of(30L, 31L)));
+				return CallToolResult.builder().addTextContent("ok").build();
+			})
+			.build();
+		Limits limits = new Limits(366, 1, Duration.ofMillis(300), 60);
+
+		new CallLimiter(limits).limit(tool).callHandler().apply(null, null);
 	}
 
 }

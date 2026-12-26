@@ -28,8 +28,8 @@ to load large amounts of data. Rules common to all tools:
   `now`, `today`, `yesterday`, `tomorrow`, relative to now (`-30m`, `-12h`, `-7d`, `-2w`) or
   relative to a day in local clock time (`yesterday+18h`, `today+8h`). The end defaults to now
   and is capped at now; only calls that ask exclusively for
-  [virtual data points](#virtual-data-points) may reach up to 10 years ahead. Every response
-  states the resolved range with offset.
+  [virtual data points](#virtual-data-points) may reach up to 10 years ahead. At most
+  366 days per call by default. Every response states the resolved range with offset.
 - **Intervals:** `15m`, `1h`, `1d`, `1w`, `1mo`. Days start at local midnight in
   Europe/Berlin and have 23 or 25 hours on clock changes; weeks start on Monday.
   The first and last interval are cut to the range.
@@ -88,7 +88,8 @@ So far there are astronomy calculations for a location, based on
   of `sunAltitude` in a day gives the highest position of the sun with its time. A mean of an
   azimuth across north (360° to 0°) is not meaningful.
 - **Future:** ranges may reach up to 10 years ahead if a call asks only for virtual data
-  points; mixed calls are capped at now. `get_counter_delta` rejects virtual data points.
+  points; mixed calls are capped at now. The [longest range per call](#limits-against-overload)
+  applies to them as well. `get_counter_delta` rejects virtual data points.
 
 File format (an example is in [`examples/virtual-datapoints.example.json`](examples/virtual-datapoints.example.json)):
 
@@ -145,11 +146,34 @@ Environment variables only, so that no addresses or keys end up in the repositor
 | `MCP_PORT` | no | HTTP port, default `8765` |
 | `MCP_BIND_ADDRESS` | no | Address the HTTP server listens on, default `0.0.0.0` (all interfaces) |
 | `MCP_AUTH_TOKEN` | for `http` | Bearer token clients must send; at least 32 characters |
+| `MCP_MAX_RANGE_DAYS` | no | Longest time range per call in days, default `366` (1 to 36500) |
+| `MCP_MAX_CONCURRENT_CALLS` | no | Tool calls that run at the same time, default `2` (1 to 100) |
+| `MCP_MAX_CALL_SECONDS` | no | Longest duration of a tool call in seconds, default `60` (1 to 3600) |
+| `MCP_MAX_REQUESTS_PER_MINUTE` | no | HTTP requests to `/mcp` per minute, default `60` (1 to 10000) |
 | `VIRTUAL_DATAPOINTS_FILE` | no | Path of the JSON file with the [virtual data points](#virtual-data-points) |
 
 If the Historian runs behind a reverse proxy that redirects `http://` to `https://`,
 set `HISTORIAN_URL` to the `https://` address directly. The server deliberately does not
 follow redirects and reports the target instead.
+
+### Limits against overload
+
+The four `MCP_MAX_...` variables protect the server and the Historian. The default values are
+estimates; adjust them if they get in the way.
+
+- **Range:** a longer range is rejected with a message that asks for several calls. Days are
+  calendar days in local time. This also applies to virtual data points.
+- **Concurrent calls:** further calls wait for a free slot, in order of arrival.
+- **Duration:** includes the waiting time. A call that takes longer is stopped with an error;
+  there are no partial results.
+- **Requests per minute** (HTTP only): counts every HTTP request with the right token in any
+  period of 60 seconds, i.e. also the ones that open a session, not only tool calls. Further
+  requests get 429 with `Retry-After`. The limit applies to all clients together, because behind
+  a tunnel or reverse proxy they can all come from the same address. Requests without the right
+  token have a limit of their own of the same size, so they cannot use up that of the real clients.
+
+A flood of requests still uses the network connection; stopping that is the job of the tunnel or
+reverse proxy in front of the server.
 
 ## Using it with Claude Desktop
 
@@ -205,6 +229,7 @@ With `MCP_TRANSPORT=http` the server listens on `http://<host>:<MCP_PORT>`:
 - Clients must send `Authorization: Bearer <MCP_AUTH_TOKEN>`; otherwise the server answers 401.
 - Requests carrying an `Origin` header are rejected with 403. MCP clients do not send one,
   browsers do, so web pages in the network cannot talk to the server.
+- Too many requests per minute are answered with 429, see [Limits against overload](#limits-against-overload).
 - The token is never written to the log.
 
 Generate a token (64 hex characters from a cryptographically secure random generator),
@@ -308,8 +333,14 @@ de.clausfriedrich.ccuhistorianmcp
 ├── http                       HTTP transport (embedded Jetty)
 │   ├── HttpTransportServer    Jetty setup, /mcp and /health
 │   ├── BearerTokenFilter      token check for /mcp
+│   ├── RateLimitFilter        requests per minute for /mcp
 │   ├── HealthServlet          /health
 │   └── HealthCheck            container health check, calls /health
+├── limits                     protection against overload
+│   ├── Limits                 environment variables MCP_MAX_...
+│   ├── CallLimiter            concurrent tool calls and their duration
+│   ├── CallLimits             range and remaining time of the running call
+│   └── RateLimiter            requests per minute
 ├── historian                  access to the Historian, no MCP dependencies
 │   ├── HistorianConfig        environment variables
 │   ├── HistorianReader        read operations used by the tools
